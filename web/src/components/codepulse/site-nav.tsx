@@ -3,18 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Github, LayoutDashboard, LogOut } from "lucide-react";
 import { ConnectGitHubButton } from "@/components/codepulse/connect-github-button";
 import { fetchSession, signOut } from "@/lib/auth";
+import { Logo } from "@/components/codepulse/logo";
 
 export function CodePulseMark({ to = "/" }: { to?: "/" | "/dashboard" }) {
   return (
-    <Link to={to} className="flex items-center gap-2.5">
-      <img
-        src="/favicon.png"
-        alt=""
-        width={24}
-        height={24}
-        className="size-6 rounded-sm"
-      />
-      <span className="font-medium tracking-tight text-zinc-100">CodePulse</span>
+    <Link to={to} className="flex items-center" aria-label="CodePulse home">
+      <Logo />
     </Link>
   );
 }

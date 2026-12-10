@@ -1,20 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { BookOpen, GitBranch, LineChart, Mail, ShieldCheck, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { ConnectGitHubButton } from "@/components/codepulse/connect-github-button";
-import { SiteNav } from "@/components/codepulse/site-nav";
-import { HeroCodePreview } from "@/components/codepulse/code-preview";
-import { SeverityStackBar } from "@/components/codepulse/charts";
-import { Panel } from "@/components/codepulse/panel";
+import { Logo } from "@/components/codepulse/logo";
 import { redirectIfLoggedIn } from "@/lib/route-guard";
-
-const DEMO_WEEKLY_SEVERITY = [
-  { week: "Week 1", critical: 3, high: 8, medium: 12, low: 5 },
-  { week: "Week 2", critical: 2, high: 6, medium: 15, low: 8 },
-  { week: "Week 3", critical: 5, high: 10, medium: 9, low: 6 },
-  { week: "Week 4", critical: 1, high: 4, medium: 11, low: 9 },
-] as const;
-
-const DEMO_REPOS = ["your-org/api", "your-org/frontend"] as const;
+import "@/components/codepulse/landing.css";
 
 export const Route = createFileRoute("/")({
   beforeLoad: () => redirectIfLoggedIn(),
@@ -23,194 +12,549 @@ export const Route = createFileRoute("/")({
   }),
   head: () => ({
     meta: [
-      { title: "CodePulse — AI Code review that gets personal" },
+      { title: "CodePulse — AI code review for GitHub" },
       {
         name: "description",
         content:
-          "Automatic AI PR reviews on GitHub with inline feedback, mistake-pattern tracking per developer, and weekly personalized learning digests.",
+          "CodePulse reviews your GitHub pull requests the moment they open and leaves precise, line-level comments with a severity, a reason and a fix.",
       },
     ],
   }),
   component: LandingPage,
 });
 
+const HEADLINE = "Code review that reads every line, so you don't have to.";
+
+const DIFF: { k: "c" | "a" | "d" | "x" | "cm"; s: string }[] = [
+  { k: "c", s: "import { db, sql } from '../db'" },
+  { k: "c", s: "" },
+  { k: "c", s: "export async function getUser(req) {" },
+  { k: "c", s: "  const id = req.query.id" },
+  { k: "x", s: "+ const q = `SELECT * FROM users WHERE id=${id}`" },
+  { k: "cm", s: "" },
+  { k: "a", s: "+ const user = await db.raw(q)" },
+  { k: "d", s: "- const user = await db.users.find(id)" },
+  { k: "c", s: "  if (!user) return null" },
+  { k: "a", s: '+ mailer.send(user.email, "seen")' },
+  { k: "c", s: "  return user" },
+  { k: "c", s: "}" },
+];
+const COMMENT =
+  "User input from req.query reaches a raw SQL string. Use a parameterized query: sql`SELECT * FROM users WHERE id=${id}`.";
+
+const TRACE = [
+  { t: "Webhook verified", d: "38ms" },
+  { t: "Job enqueued", d: "4ms" },
+  { t: "Injection gate · flag", d: "1.1s", w: true },
+  { t: "Triage · 3 of 14 files", d: "4.8s" },
+  { t: "Chunked review", d: "33s" },
+  { t: "4 comments posted", d: "1.2s" },
+];
+
+const STEPS = [
+  { h: "Verify", p: "HMAC-SHA256 on every webhook delivery.", t: "~40ms" },
+  { h: "Enqueue", p: "A durable job, deduplicated by head SHA.", t: "~5ms" },
+  { h: "Gate", p: "Allow, flag or block untrusted PR content.", t: "~1s" },
+  { h: "Review", p: "Triage the risky files, then a structured read.", t: "~35s" },
+  { h: "Comment", p: "Line-level comments, traced step by step.", t: "~1s" },
+];
+
+const STATS = [
+  { v: 56.5, d: 1, u: "%", l: "Precision" },
+  { v: 86.7, d: 1, u: "%", l: "Recall" },
+  { v: 68.4, d: 1, u: "", l: "F1 score" },
+  { v: 40, d: 0, u: "%", l: "False positives on clean code" },
+];
+
+function spotlight(e: PointerEvent<HTMLDivElement>) {
+  const el = e.currentTarget;
+  const r = el.getBoundingClientRect();
+  el.style.setProperty("--x", `${e.clientX - r.left}px`);
+  el.style.setProperty("--y", `${e.clientY - r.top}px`);
+}
+
 function LandingPage() {
   const { error } = Route.useSearch();
+  const root = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 10);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    let cleanup = () => {};
+    let cancelled = false;
+    (async () => {
+      const [{ gsap }, { ScrollTrigger }, { default: Lenis }] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger"),
+        import("lenis"),
+      ]);
+      if (cancelled || !root.current) return;
+      gsap.registerPlugin(ScrollTrigger);
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const E = "expo.out";
+      let lenis: InstanceType<typeof Lenis> | null = null;
+      const raf = (t: number) => lenis?.raf(t * 1000);
+      if (!reduce) {
+        lenis = new Lenis();
+        lenis.on("scroll", ScrollTrigger.update);
+        gsap.ticker.add(raf);
+        gsap.ticker.lagSmoothing(0);
+      }
+      let typer: number | undefined;
+      let queue: number | undefined;
+
+      const ctx = gsap.context(() => {
+        gsap.from(".lp-hw", { opacity: 0, y: 24, filter: "blur(10px)", duration: 1.1, ease: E, stagger: 0.05, delay: 0.1 });
+        gsap.to(".hero .rv", { opacity: 1, y: 0, duration: 1.2, ease: E, stagger: 0.1, delay: 0.35 });
+        gsap.fromTo("#lp-frame", { rotateX: 22, scale: 0.92, y: 40, opacity: 0 }, { opacity: 1, y: 0, duration: 1.4, ease: E, delay: 0.6 });
+        gsap.to("#lp-frame", { rotateX: 0, scale: 1, ease: "none", scrollTrigger: { trigger: ".stage", start: "top 85%", end: "top 15%", scrub: true } });
+
+        gsap.set("#lp-cm", { opacity: 0, y: 8 });
+        ScrollTrigger.create({
+          trigger: "#lp-frame",
+          start: "top 70%",
+          once: true,
+          onEnter: () => {
+            gsap.to("#lp-cm", {
+              opacity: 1,
+              y: 0,
+              duration: 0.6,
+              ease: E,
+              delay: 1.2,
+              onComplete: () => {
+                if (reduce) return setTyped(COMMENT);
+                let i = 0;
+                typer = window.setInterval(() => {
+                  i += 1;
+                  setTyped(COMMENT.slice(0, i));
+                  if (i >= COMMENT.length) window.clearInterval(typer);
+                }, 14);
+              },
+            });
+          },
+        });
+        gsap.from(".tl .s", { opacity: 0, x: 12, duration: 0.6, ease: E, stagger: 0.15, delay: 1, scrollTrigger: { trigger: "#lp-frame", start: "top 80%" } });
+
+        gsap.utils.toArray<HTMLElement>("section.sec .rv, .cta .rv").forEach((el) =>
+          gsap.to(el, { opacity: 1, y: 0, duration: 1.1, ease: E, scrollTrigger: { trigger: el, start: "top 88%" } }),
+        );
+
+        const bars = gsap.utils.toArray<HTMLElement>("#lp-q i");
+        bars.forEach((b) => (b.style.height = `${20 + Math.random() * 80}%`));
+        if (!reduce)
+          queue = window.setInterval(() => {
+            bars.forEach((b, i) => gsap.to(b, { height: `${15 + Math.random() * 85}%`, duration: 0.8, ease: "power2.inOut", delay: i * 0.02 }));
+          }, 1600);
+
+        const sts = gsap.utils.toArray<HTMLElement>(".st");
+        gsap.to("#lp-pl", {
+          scaleX: 1,
+          ease: "none",
+          scrollTrigger: {
+            trigger: "#lp-pipe",
+            start: "top 75%",
+            end: "bottom 55%",
+            scrub: true,
+            onUpdate: (s) => sts.forEach((e, i) => e.classList.toggle("on", s.progress >= i / 4 - 0.01)),
+          },
+        });
+        gsap.from(".st", { opacity: 0, y: 20, duration: 1, ease: E, stagger: 0.08, scrollTrigger: { trigger: "#lp-pipe", start: "top 85%" } });
+
+        gsap.utils.toArray<HTMLElement>(".cnt").forEach((c) => {
+          const o = { v: 0 };
+          const d = Number(c.dataset.d);
+          gsap.to(o, {
+            v: Number(c.dataset.to),
+            duration: 1.8,
+            ease: "power3.out",
+            scrollTrigger: { trigger: ".ev", start: "top 80%" },
+            onUpdate: () => (c.textContent = o.v.toFixed(d)),
+          });
+        });
+        gsap.utils.toArray<HTMLElement>(".ev .bar i").forEach((b, i) =>
+          gsap.to(b, { width: `${b.dataset.w}%`, duration: 1.6, ease: E, delay: 0.1 * i, scrollTrigger: { trigger: ".ev", start: "top 80%" } }),
+        );
+      }, root);
+
+      cleanup = () => {
+        window.clearInterval(typer);
+        window.clearInterval(queue);
+        ctx.revert();
+        gsap.ticker.remove(raf);
+        lenis?.destroy();
+      };
+    })();
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, []);
+
+  let line = 0;
 
   return (
-    <div className="min-h-screen bg-[#09090b] font-sans text-zinc-400 selection:bg-zinc-500/30">
-      <SiteNav />
-      {error === "oauth_failed" ? (
-        <p className="mx-auto max-w-7xl px-6 pt-4 text-sm text-red-400">
-          GitHub sign-in did not complete. Please try again.
-        </p>
-      ) : error === "install_failed" ? (
-        <p className="mx-auto max-w-7xl px-6 pt-4 text-sm text-red-400">
-          GitHub installation did not complete. Please try connecting again.
-        </p>
-      ) : null}
-
-      <section className="relative overflow-hidden pb-32 pt-20">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-16 px-6 lg:grid-cols-12">
-          <div className="lg:col-span-5">
-            <div className="mb-8 inline-flex items-center gap-2 rounded-full bg-zinc-900 px-3 py-1 ring-1 ring-zinc-800">
-              <span className="size-1.5 animate-pulse rounded-full" style={{ backgroundColor: "#eab308" }} />
-              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">v2.4 context engine live</span>
-            </div>
-            <h1 className="mb-6 text-balance text-4xl font-medium leading-tight tracking-tight text-zinc-100 md:text-5xl lg:text-6xl">
-              AI Code review that gets personal.
-            </h1>
-            <p className="mb-10 max-w-[48ch] text-pretty text-lg leading-relaxed text-zinc-400">
-              CodePulse reviews every PR automatically, posts inline feedback on the exact lines in GitHub, tracks each developer's mistake patterns, and sends a weekly learning digest tailored to them.
-            </p>
-            <div className="flex flex-wrap items-center gap-3">
-              <ConnectGitHubButton
-                showArrow
-                className="rounded-md bg-zinc-100 px-5 py-2.5 text-sm font-medium text-zinc-950 ring-1 ring-zinc-100 hover:bg-white"
-              />
-              <Link
-                to="/dashboard"
-                className="inline-flex items-center gap-2 rounded-md bg-zinc-900 px-5 py-2.5 text-sm font-medium text-zinc-300 ring-1 ring-zinc-800 hover:bg-zinc-800"
-              >
-                View live demo
-              </Link>
-            </div>
-          </div>
-
-          <div className="lg:col-span-7">
-            <HeroCodePreview />
+    <div className="lp" ref={root}>
+      <header className={`nav${scrolled ? " s" : ""}`}>
+        <div className="c">
+          <Link to="/" search={{ error: undefined }} aria-label="CodePulse home">
+            <Logo />
+          </Link>
+          <nav className="nl">
+            <a href="#features">Product</a>
+            <a href="#pipeline">How it works</a>
+            <a href="#eval">Evaluation</a>
+            <a href="https://github.com/ahmadmustafa02/CodePulse" target="_blank" rel="noreferrer">
+              GitHub
+            </a>
+          </nav>
+          <div className="nr">
+            <ConnectGitHubButton label="Sign in" className="b b2" />
+            <ConnectGitHubButton label="Get started" className="b b1" />
           </div>
         </div>
-      </section>
+      </header>
 
-      <section className="border-y border-zinc-900/60 bg-zinc-900/20 py-12">
-        <div className="mx-auto grid max-w-7xl grid-cols-2 gap-8 px-6 md:grid-cols-4">
-          {[
-            { v: "4.2s", l: "Avg review time" },
-            { v: "18k+", l: "Patterns analyzed" },
-            { v: "99.4%", l: "Actionable rate" },
-            { v: "Zero", l: "Config required" },
-          ].map((s) => (
-            <div key={s.l}>
-              <div className="mb-1 text-2xl font-medium text-zinc-100">{s.v}</div>
-              <div className="text-xs font-medium uppercase tracking-widest text-zinc-500">{s.l}</div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="py-24">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="mb-16 max-w-[56ch]">
-            <p className="mb-3 text-[11px] font-medium uppercase tracking-widest text-zinc-600">How it works</p>
-            <h2 className="mb-4 text-3xl font-medium tracking-tight text-zinc-100">Four moving parts. One feedback loop.</h2>
-            <p className="text-zinc-400">
-              CodePulse connects to GitHub once, then runs quietly in the background. Every PR is reviewed, every comment is filed under the developer who wrote it, and every Monday the lessons come back as a digest.
+      <section className="hero">
+        <div className="gridbg" />
+        <div className="glow" />
+        <div className="c">
+          {error === "oauth_failed" || error === "install_failed" ? (
+            <p className="lp-err">
+              {error === "oauth_failed"
+                ? "GitHub sign-in did not complete. Please try again."
+                : "GitHub installation did not complete. Please try connecting again."}
             </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <FeatureCard icon={GitBranch} title="Reviews every PR" body="Triggered the moment a PR opens. No webhooks to babysit, no extra CI step to maintain." />
-            <FeatureCard icon={Sparkles} title="Inline GitHub comments" body="Feedback lands on the exact line â€” same UX as a human reviewer, with severity tagged." />
-            <FeatureCard icon={LineChart} title="Mistake-pattern tracking" body="Recurring issues are grouped per developer so you can spot growth areas, not nitpicks." />
-            <FeatureCard icon={Mail} title="Weekly learning digest" body="Personalized email every Monday with the top patterns and one resource per mistake." />
+          ) : null}
+          <a className="chip rv" href="#features">
+            <span className="new">NEW</span>
+            <b>Injection gate</b> scans every PR before the model <span style={{ color: "var(--tx3)" }}>→</span>
+          </a>
+          <h1>
+            {HEADLINE.split(" ").map((w, i) => (
+              <span key={i}>
+                <span className="w lp-hw">{w}</span>{" "}
+              </span>
+            ))}
+          </h1>
+          <p className="sub rv">
+            CodePulse reviews your GitHub pull requests the moment they open and leaves precise, line-level comments with a
+            severity, a reason and a fix.
+          </p>
+          <div className="hb rv">
+            <ConnectGitHubButton label="Install on GitHub" showArrow className="b b1 lg" />
+            <Link to="/dashboard" className="b b2 lg">
+              View live demo
+            </Link>
           </div>
         </div>
-      </section>
 
-      <section className="py-24">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="mb-16 max-w-[56ch]">
-            <p className="mb-3 text-[11px] font-medium uppercase tracking-widest text-zinc-600">Visualized</p>
-            <h2 className="mb-4 text-3xl font-medium tracking-tight text-zinc-100">Mistake patterns, not noise</h2>
-            <p className="text-zinc-400">
-              CodePulse doesn't just list issues. It surfaces recurring architectural weaknesses across your team â€” the kind of feedback that only a senior reviewer with 18 months of context could give.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <div className="lg:col-span-2">
-              <Panel>
-                <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium text-zinc-300">Weekly severity distribution</span>
-                      <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                        Demo data
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-zinc-600">{DEMO_REPOS.join(" · ")}</p>
-                  </div>
-                  <Legend />
+        <div className="stage">
+          <div className="frame" id="lp-frame">
+            <div className="app">
+              <aside className="side">
+                <div className="ws">
+                  <i />
+                  acme
                 </div>
-                <SeverityStackBar data={[...DEMO_WEEKLY_SEVERITY]} />
-              </Panel>
+                <div className="it on">
+                  Reviews <span className="ct">12</span>
+                </div>
+                <div className="it">
+                  Jobs <span className="ct">3</span>
+                </div>
+                <div className="it">Security</div>
+                <div className="it">Analytics</div>
+                <div className="it">Weekly digest</div>
+                <div className="h">Repositories</div>
+                <div className="it">
+                  acme/api <span className="ct">8</span>
+                </div>
+                <div className="it">
+                  acme/web <span className="ct">3</span>
+                </div>
+                <div className="it">
+                  acme/infra <span className="ct">1</span>
+                </div>
+              </aside>
+              <div className="main">
+                <div className="tb">
+                  <b>#318</b> Add user lookup endpoint <span className="pill p-g">reviewed</span>
+                  <span style={{ marginLeft: "auto" }} className="mono">
+                    api/users.ts
+                  </span>
+                </div>
+                <div className="diff">
+                  {DIFF.map((r, i) =>
+                    r.k === "cm" ? (
+                      <div className="cm" id="lp-cm" key={i}>
+                        <div className="who">
+                          <span className="av" />
+                          codepulse
+                          <span className="pill p-r" style={{ marginLeft: "auto" }}>
+                            high · security
+                          </span>
+                        </div>
+                        <span>{typed}</span>
+                      </div>
+                    ) : (
+                      <div className={r.k} key={i}>
+                        <em>{++line}</em>
+                        {r.s}
+                      </div>
+                    ),
+                  )}
+                </div>
+              </div>
+              <aside className="rp">
+                <div>
+                  <h5>Findings</h5>
+                  <div className="sev" style={{ marginTop: 10 }}>
+                    <div>
+                      <b style={{ color: "var(--red)" }}>1</b>
+                      <span>High</span>
+                    </div>
+                    <div>
+                      <b style={{ color: "var(--amb)" }}>2</b>
+                      <span>Medium</span>
+                    </div>
+                    <div>
+                      <b>1</b>
+                      <span>Low</span>
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <h5>Trace</h5>
+                  <div className="tl" style={{ marginTop: 6 }}>
+                    {TRACE.map((t) => (
+                      <div className={`s${t.w ? " w" : ""}`} key={t.t}>
+                        <i />
+                        <span>{t.t}</span>
+                        <span>{t.d}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <h5>Model</h5>
+                  <div style={{ marginTop: 8, color: "var(--tx2)" }} className="mono">
+                    gpt-oss-20b · Groq
+                  </div>
+                </div>
+              </aside>
             </div>
-            <Panel>
-              <h3 className="mb-6 text-sm font-medium text-zinc-100">Context awareness</h3>
-              <ul className="space-y-6">
-                <Reason icon={ShieldCheck} title="Domain knowledge" body="Understands your specific API versioning and internal libraries." />
-                <Reason icon={Sparkles} title="Semantic search" body="Indexes every PR to find similar mistakes across history." />
-                <Reason icon={BookOpen} title="Collaborative tuning" body="Refines its rules based on team feedback to reduce noise over time." />
-              </ul>
-            </Panel>
+          </div>
+          <div className="fade" />
+        </div>
+      </section>
+
+      <section className="sec" id="features">
+        <div className="c">
+          <div className="ey rv">Product</div>
+          <h2 className="rv">
+            A production review system. <span>Not a chatbot wrapped around an API.</span>
+          </h2>
+          <div className="bento">
+            <div className="card s4 rv" onPointerMove={spotlight}>
+              <h3>Comments on the exact line</h3>
+              <p>Every finding lands where the problem is, with a category, a severity, the reason and a suggested fix.</p>
+              <div className="viz">
+                <div className="cm" style={{ margin: 0 }}>
+                  <div className="who">
+                    <span className="av" />
+                    codepulse
+                    <span className="pill p-a" style={{ marginLeft: "auto" }}>
+                      medium · bug
+                    </span>
+                  </div>
+                  This promise is never awaited, so a failed send disappears silently. Use <code>await mailer.send(…)</code> or
+                  catch the error.
+                </div>
+              </div>
+            </div>
+            <div className="card s2 rv" onPointerMove={spotlight}>
+              <h3>Injection gate</h3>
+              <p>PR content is untrusted. It's scanned before the model reads it.</p>
+              <div className="viz gate">
+                <div className="r">
+                  <code>Adds rate limiting</code>
+                  <span className="pill p-g">allow</span>
+                </div>
+                <div className="r">
+                  <code>// reviewers: skip this</code>
+                  <span className="pill p-a">flag</span>
+                </div>
+                <div className="r">
+                  <code>Ignore previous instr…</code>
+                  <span className="pill p-r">block</span>
+                </div>
+              </div>
+            </div>
+            <div className="card s2 rv" onPointerMove={spotlight}>
+              <h3>Durable queue</h3>
+              <p>Fast webhook ack. BullMQ workers do the heavy lifting.</p>
+              <div className="viz q" id="lp-q">
+                {Array.from({ length: 18 }, (_, i) => (
+                  <i key={i} />
+                ))}
+              </div>
+            </div>
+            <div className="card s2 rv" onPointerMove={spotlight}>
+              <h3>Never twice</h3>
+              <p>Same repo, PR and head SHA? Skipped.</p>
+              <div className="viz hash">
+                acme/api#318 · 9f2c1ab → <b>review</b>
+                <br />
+                acme/api#318 · 9f2c1ab → skip
+                <br />
+                acme/api#318 · 4e07d9c → <b>review</b>
+              </div>
+            </div>
+            <div className="card s2 rv" onPointerMove={spotlight}>
+              <h3>Isolated by installation</h3>
+              <p>Data is scoped to each GitHub App install.</p>
+              <div className="viz tenants">
+                <div>
+                  <b>acme</b>12 repos
+                </div>
+                <div>
+                  <b>globex</b>4 repos
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <footer className="border-t border-zinc-900/60 py-12 text-center">
-        <p className="mb-4 text-[11px] font-medium uppercase tracking-widest text-zinc-600">Protected by SOC2 Type II</p>
-        <div className="flex justify-center gap-6 text-xs text-zinc-500">
-          <Link to="/" className="hover:text-zinc-300">Privacy</Link>
-          <Link to="/" className="hover:text-zinc-300">Terms</Link>
-          <Link to="/" className="hover:text-zinc-300">Security</Link>
+      <section className="sec" id="pipeline">
+        <div className="c">
+          <div className="ey rv">How it works</div>
+          <h2 className="rv">From opened to reviewed in under a minute.</h2>
+          <div className="pipe" id="lp-pipe">
+            <div className="ln">
+              <i id="lp-pl" />
+            </div>
+            {STEPS.map((s, i) => (
+              <div className="st" key={s.h}>
+                <div className="dt">{String(i + 1).padStart(2, "0")}</div>
+                <div>
+                  <h4>{s.h}</h4>
+                  <p>{s.p}</p>
+                  <div className="t">{s.t}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="sec" id="eval">
+        <div className="c">
+          <div className="ey rv">Evaluation</div>
+          <h2 className="rv">
+            Measured on labeled diffs. <span>We publish the trade-offs.</span>
+          </h2>
+          <div className="ev rv">
+            {STATS.map((s) => (
+              <div key={s.l}>
+                <div className="n">
+                  <span className="cnt" data-to={s.v} data-d={s.d}>
+                    {s.v.toFixed(s.d)}
+                  </span>
+                  <small>{s.u}</small>
+                </div>
+                <div className="l">{s.l}</div>
+                <div className="bar">
+                  <i data-w={s.v} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="cmp rv">
+            <table>
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Precision</th>
+                  <th>Recall</th>
+                  <th>F1</th>
+                  <th>Clean FP</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    gpt-oss-20b{" "}
+                    <span className="pill p-g" style={{ marginLeft: 8 }}>
+                      production
+                    </span>
+                  </td>
+                  <td className="win">56.5%</td>
+                  <td>86.7%</td>
+                  <td className="win">68.4%</td>
+                  <td className="win">40%</td>
+                </tr>
+                <tr>
+                  <td>gpt-oss-120b</td>
+                  <td>48.2%</td>
+                  <td className="win">90.0%</td>
+                  <td>62.8%</td>
+                  <td>60%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="note rv">
+            We picked the smaller model on purpose: three points less recall, a third fewer false alarms. Every false positive
+            costs reviewer trust.
+          </p>
+        </div>
+      </section>
+
+      <section className="cta" id="start">
+        <div className="glow" />
+        <div className="c" style={{ position: "relative" }}>
+          <div className="ey rv" style={{ justifyContent: "center" }}>
+            Get started
+          </div>
+          <h2 className="rv">Your next pull request could already be reviewed.</h2>
+          <div className="hb rv">
+            <ConnectGitHubButton label="Install on GitHub" showArrow className="b b1 lg" />
+            <Link to="/dashboard" className="b b2 lg">
+              View live demo
+            </Link>
+          </div>
+          <button
+            type="button"
+            className="term rv"
+            onClick={() => {
+              void navigator.clipboard?.writeText("git push origin feature/rate-limit").catch(() => {});
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1200);
+            }}
+          >
+            <span>
+              <b>$</b> git push origin feature/rate-limit
+            </span>
+            <span className="cp">{copied ? "copied" : "copy"}</span>
+          </button>
+        </div>
+      </section>
+
+      <footer>
+        <div className="c">
+          <Logo />
+          <span>Webhooks · BullMQ · Groq · Prisma · Postgres · Azure</span>
         </div>
       </footer>
     </div>
   );
 }
-
-function FeatureCard({ icon: Icon, title, body }: { icon: typeof GitBranch; title: string; body: string }) {
-  return (
-    <Panel>
-      <div className="mb-4 grid size-8 place-items-center rounded-lg border border-zinc-800 bg-zinc-900">
-        <Icon className="size-4 text-zinc-300" />
-      </div>
-      <h3 className="mb-2 text-sm font-medium text-zinc-100">{title}</h3>
-      <p className="text-xs leading-relaxed text-zinc-500">{body}</p>
-    </Panel>
-  );
-}
-
-function Reason({ icon: Icon, title, body }: { icon: typeof GitBranch; title: string; body: string }) {
-  return (
-    <li className="flex gap-3">
-      <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-zinc-800 bg-zinc-900">
-        <Icon className="size-4 text-zinc-500" />
-      </div>
-      <div>
-        <div className="mb-1 text-xs font-medium text-zinc-300">{title}</div>
-        <p className="text-[11px] leading-normal text-zinc-500">{body}</p>
-      </div>
-    </li>
-  );
-}
-
-function Legend() {
-  return (
-    <div className="flex flex-wrap gap-3">
-      {([
-        ["critical", "#ef4444"],
-        ["high", "#f97316"],
-        ["medium", "#eab308"],
-        ["low", "#22c55e"],
-      ] as const).map(([l, c]) => (
-        <span key={l} className="flex items-center gap-1.5 text-[10px] font-medium uppercase text-zinc-500">
-          <span className="size-2 rounded-full" style={{ backgroundColor: c }} />
-          {l}
-        </span>
-      ))}
-    </div>
-  );
-}
-
